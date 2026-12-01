@@ -37,7 +37,7 @@ module.exports = async (req, res) => {
     const imgBuffer = await imgRes.arrayBuffer();
     const base64Image = Buffer.from(imgBuffer).toString('base64');
 
-    // 3. Baca koordinat lewat Gemini 2.5 Flash
+   // 3. Minta Gemini baca teks koordinat mentah dalam format JSON
     const geminiRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`,
       {
@@ -48,7 +48,7 @@ module.exports = async (req, res) => {
             {
               parts: [
                 {
-                  text: 'Ekstrak koordinat GPS dari watermark foto ini ke format desimal (latitude, longitude). Jika S/LS tambahkan tanda minus (-), jika N/LU positif. Balas HANYA angkanya saja tanpa teks atau penjelasan lain, contoh: -7.875787, 113.057630'
+                  text: 'Baca teks koordinat GPS (latitude dan longitude) dari watermark foto ini persis seperti yang tertulis (boleh format desimal maupun derajat-menit-detik). Jika tidak ada koordinat di foto, isi null.'
                 },
                 {
                   inline_data: {
@@ -60,22 +60,35 @@ module.exports = async (req, res) => {
             }
           ],
           generationConfig: {
-            temperature: 0
+            temperature: 0,
+            responseMimeType: 'application/json'
           }
         })
       }
     );
 
     const geminiData = await geminiRes.json();
-    const coords = geminiData.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || 'Koordinat tidak terbaca';
 
-    // 4. Balas ke Telegram dengan format <code> agar sekali tap langsung copy
+    if (!geminiRes.ok || !geminiData.candidates?.[0]?.content?.parts?.[0]?.text) {
+      console.error('Error Gemini API:', JSON.stringify(geminiData));
+      return res.status(200).send('OK');
+    }
+
+    // 4. Konversi berbagai format (DD, DDM, DMS, koma/titik) ke desimal via JS
+    const parsed = JSON.parse(geminiData.candidates[0].content.parts[0].text);
+    const lat = toDecimal(parsed.lat || parsed.latitude);
+    const lng = toDecimal(parsed.lng || parsed.lon || parsed.longitude);
+
+    const replyText = (lat && lng)
+      ? `<code>${lat}, ${lng}</code>`
+      : 'Koordinat tidak ditemukan pada watermark foto.';
+
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: chatId,
-        text: `<code>${coords}</code>`,
+        text: replyText,
         parse_mode: 'HTML',
         reply_to_message_id: message.message_id
       })
@@ -87,3 +100,19 @@ module.exports = async (req, res) => {
     return res.status(200).send('Error handled');
   }
 };
+
+
+function toDecimal(raw) {
+  if (!raw) return null;
+  // Normalisasi koma ke titik dan samakan simbol kutip menit/detik
+  const str = String(raw).trim().replace(/,/g, '.').replace(/[′’]/g, "'").replace(/[″”]/g, '"');
+  const isNegative = /^-|[SW]/i.test(str);
+  const nums = str.match(/\d+(?:\.\d+)?/g);
+  if (!nums || nums.length === 0) return null;
+
+  let dec = parseFloat(nums[0]);
+  if (nums[1]) dec += parseFloat(nums[1]) / 60;
+  if (nums[2]) dec += parseFloat(nums[2]) / 3600;
+
+  return (isNegative ? -dec : dec).toFixed(6);
+}
