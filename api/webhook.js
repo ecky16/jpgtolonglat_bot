@@ -6,13 +6,36 @@ module.exports = async (req, res) => {
   const BOT_TOKEN = process.env.BOT_TOKEN;
   const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 
-  try {
-   const message = req.body?.message;
+ try {
+    const message = req.body?.message;
+    if (!message) return res.status(200).send('OK');
+
+    // Filter Whitelist ID Telegram (ambil dari ENV ALLOWED_IDS)
+    const allowedIds = (process.env.ALLOWED_IDS || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    const senderId = String(message.from?.id || '');
+
+    if (allowedIds.length > 0 && !allowedIds.includes(senderId)) {
+      await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: message.chat.id,
+          text: `⛔ Akses dibatasi.\nID Telegram kamu: <code>${senderId}</code>`,
+          parse_mode: 'HTML'
+        })
+      });
+      return res.status(200).send('OK');
+    }
+
     const isPhoto = Boolean(message?.photo);
     const isImageDoc = Boolean(message?.document?.mime_type?.startsWith('image/'));
 
-    if (!message || (!isPhoto && !isImageDoc)) {
+    if (!isPhoto && !isImageDoc) {
       return res.status(200).send('OK');
+    
     }
 
     const chatId = message.chat.id;
