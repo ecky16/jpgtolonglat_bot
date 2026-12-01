@@ -37,7 +37,7 @@ module.exports = async (req, res) => {
     const imgBuffer = await imgRes.arrayBuffer();
     const base64Image = Buffer.from(imgBuffer).toString('base64');
 
-   // 3. Minta Gemini baca teks koordinat mentah dalam format JSON
+  // 3. Minta Gemini baca teks koordinat mentah dengan skema JSON baku
     const geminiRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`,
       {
@@ -48,11 +48,11 @@ module.exports = async (req, res) => {
             {
               parts: [
                 {
-                  text: 'Baca teks koordinat GPS (latitude dan longitude) dari watermark foto ini persis seperti yang tertulis (boleh format desimal maupun derajat-menit-detik). Jika tidak ada koordinat di foto, isi null.'
+                  text: 'Baca teks koordinat GPS (latitude dan longitude) dari watermark foto ini persis seperti yang tertulis. Jika tidak ada koordinat di foto, isi string kosong.'
                 },
                 {
                   inline_data: {
-                    mime_type: 'image/jpeg',
+                    mime_type: message.document?.mime_type || 'image/jpeg',
                     data: base64Image
                   }
                 }
@@ -61,7 +61,15 @@ module.exports = async (req, res) => {
           ],
           generationConfig: {
             temperature: 0,
-            responseMimeType: 'application/json'
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                lat: { type: 'STRING' },
+                lng: { type: 'STRING' }
+              },
+              required: ['lat', 'lng']
+            }
           }
         })
       }
@@ -69,15 +77,24 @@ module.exports = async (req, res) => {
 
     const geminiData = await geminiRes.json();
 
-    if (!geminiRes.ok || !geminiData.candidates?.[0]?.content?.parts?.[0]?.text) {
-      console.error('Error Gemini API:', JSON.stringify(geminiData));
+    if (!geminiRes.ok) {
+      const errMsg = geminiData.error?.message || 'Gagal memanggil Gemini API';
+      await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: `⚠️ Error Gemini: ${errMsg}`
+        })
+      });
       return res.status(200).send('OK');
     }
 
     // 4. Konversi berbagai format (DD, DDM, DMS, koma/titik) ke desimal via JS
-    const parsed = JSON.parse(geminiData.candidates[0].content.parts[0].text);
-    const lat = toDecimal(parsed.lat || parsed.latitude);
-    const lng = toDecimal(parsed.lng || parsed.lon || parsed.longitude);
+    const rawText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    const parsed = JSON.parse(rawText);
+    const lat = toDecimal(parsed.lat);
+    const lng = toDecimal(parsed.lng);
 
     const replyText = (lat && lng)
       ? `<code>${lat}, ${lng}</code>`
@@ -95,8 +112,18 @@ module.exports = async (req, res) => {
     });
 
     return res.status(200).send('OK');
-  } catch (err) {
+} catch (err) {
     console.error(err);
+    if (req.body?.message?.chat?.id && BOT_TOKEN) {
+      await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: req.body.message.chat.id,
+          text: `⚠️ Error Script: ${err.message}`
+        })
+      });
+    }
     return res.status(200).send('Error handled');
   }
 };
