@@ -21,8 +21,15 @@ module.exports = async (req, res) => {
       : message.document.file_id;
 
     // 1. Ambil file_path dari Telegram
+    // 1. Ambil file_path dari Telegram
     const fileRes = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${fileId}`);
     const fileData = await fileRes.json();
+
+    if (!fileData.ok || !fileData.result?.file_path) {
+      console.error('Gagal getFile Telegram:', JSON.stringify(fileData), 'Token terbaca:', Boolean(BOT_TOKEN));
+      return res.status(200).send('OK');
+    }
+
     const filePath = fileData.result.file_path;
 
     // 2. Download foto & ubah ke Base64
