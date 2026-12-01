@@ -7,14 +7,18 @@ module.exports = async (req, res) => {
   const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 
   try {
-    const message = req.body?.message;
-    if (!message || !message.photo) {
+   const message = req.body?.message;
+    const isPhoto = Boolean(message?.photo);
+    const isImageDoc = Boolean(message?.document?.mime_type?.startsWith('image/'));
+
+    if (!message || (!isPhoto && !isImageDoc)) {
       return res.status(200).send('OK');
     }
 
     const chatId = message.chat.id;
-    // Ambil resolusi foto paling besar (elemen terakhir array)
-    const fileId = message.photo[message.photo.length - 1].file_id;
+    const fileId = isPhoto
+      ? message.photo[message.photo.length - 1].file_id
+      : message.document.file_id;
 
     // 1. Ambil file_path dari Telegram
     const fileRes = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getFile?file_id=${fileId}`);
