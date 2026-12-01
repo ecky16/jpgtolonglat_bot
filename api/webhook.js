@@ -37,59 +37,73 @@ module.exports = async (req, res) => {
     const imgBuffer = await imgRes.arrayBuffer();
     const base64Image = Buffer.from(imgBuffer).toString('base64');
 
-  // 3. Minta Gemini baca teks koordinat mentah dengan skema JSON baku
-   const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${GEMINI_API_KEY}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: 'Baca teks koordinat GPS (latitude dan longitude) dari watermark foto ini persis seperti yang tertulis. Jika tidak ada koordinat di foto, isi string kosong.'
-                },
-                {
-                  inline_data: {
-                    mime_type: message.document?.mime_type || 'image/jpeg',
-                    data: base64Image
+ // 3. Minta Gemini baca teks koordinat (dengan auto-retry & fallback jika server padat)
+    const models = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-3.8-flash'];
+    let geminiData = null;
+    let lastErrMsg = 'Gagal memanggil Gemini API';
+
+    for (let i = 0; i < models.length; i++) {
+      const geminiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${models[i]}:generateContent?key=${GEMINI_API_KEY}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: 'Baca teks koordinat GPS (latitude dan longitude) dari watermark foto ini persis seperti yang tertulis. Jika tidak ada koordinat di foto, isi string kosong.'
+                  },
+                  {
+                    inline_data: {
+                      mime_type: message.document?.mime_type || 'image/jpeg',
+                      data: base64Image
+                    }
                   }
-                }
-              ]
+                ]
+              }
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: 'OBJECT',
+                properties: {
+                  lat: { type: 'STRING' },
+                  lng: { type: 'STRING' }
+                },
+                required: ['lat', 'lng']
+              }
             }
-          ],
-          generationConfig: {
-            temperature: 0,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                lat: { type: 'STRING' },
-                lng: { type: 'STRING' }
-              },
-              required: ['lat', 'lng']
-            }
-          }
-        })
+          })
+        }
+      );
+
+      const data = await geminiRes.json();
+
+      if (geminiRes.ok && data.candidates?.[0]?.content?.parts?.[0]?.text) {
+        geminiData = data;
+        break;
       }
-    );
 
-    const geminiData = await geminiRes.json();
+      lastErrMsg = data.error?.message || lastErrMsg;
+      if (i < models.length - 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
 
-    if (!geminiRes.ok) {
-      const errMsg = geminiData.error?.message || 'Gagal memanggil Gemini API';
+    if (!geminiData) {
       await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chat_id: chatId,
-          text: `⚠️ Error Gemini: ${errMsg}`
+          text: `⚠️ Server AI lagi padat, coba kirim ulang fotonya sebentar lagi.\n(${lastErrMsg})`
         })
       });
       return res.status(200).send('OK');
     }
-
     // 4. Konversi berbagai format (DD, DDM, DMS, koma/titik) ke desimal via JS
     const rawText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
     const parsed = JSON.parse(rawText);
